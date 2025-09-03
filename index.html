@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Linea 空投批量查询</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.0.0/dist/css/bootstrap.min.css"/>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.5.0/font/bootstrap-icons.css"/>
+  <style>
+    body { background-color:#f8f9fa; }
+    .container{ max-width:1000px; margin-top:50px; padding:30px; background:#fff; border-radius:10px; box-shadow:0 0 10px rgba(0,0,0,.1); }
+    h1{ color:#333; margin-bottom:20px; text-shadow:2px 2px 4px rgba(0,0,0,.1); text-align:center; }
+    .info{ margin-bottom:30px; }
+    textarea{ width:100%; height:200px; margin-bottom:20px; padding:10px; border:1px solid #ced4da; border-radius:5px; resize:vertical; }
+    button{ padding:10px 20px; font-size:16px; border-radius:5px; background:#007bff; color:#fff; border:none; cursor:pointer; transition:background-color .3s; }
+    button:hover{ background:#0056b3; }
+    #result{ margin-top:30px; }
+    .summary{ font-size:18px; font-weight:bold; margin-bottom:20px; }
+    .text-green{ color:green; } .text-red{ color:red; }
+    .loading { color: #6c757d; font-style: italic; }
+    .error { color: #dc3545; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Linea 空投批量查询</h1>
+    <div class="info">
+      <p>批量查询 $LINEA 代币空投数量，支持同时查询多个钱包地址</p>
+      <p>自动分批查询，每批10个地址，速度更快！</p>
+      <p class="text-green">官方空投合约：0x87baa1694381ae3ecae2660d97fe60404080eb64</p>
+      <p class="author-info">
+        by：老叶1999.eth &nbsp;&nbsp;作者推特：<a href="https://x.com/1999_eth" target="_blank">https://x.com/1999_eth</a>
+      </p>
+    </div>
+
+    <div class="mb-3">
+      <textarea class="form-control" placeholder="输入地址列表，每行一个地址" id="address-input"></textarea>
+    </div>
+
+    <div class="d-grid">
+      <button class="btn btn-primary" type="button" id="query-btn">
+        <i class="bi bi-search"></i> 批量查询空投
+      </button>
+    </div>
+
+    <div id="result"></div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.0.0/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/ethers@5.7.2/dist/ethers.umd.min.js"></script>
+
+  <script>
+    const addressInput = document.getElementById('address-input');
+    const queryBtn = document.getElementById('query-btn');
+    const resultDiv = document.getElementById('result');
+
+    // 常量
+    const RPC_URL = 'https://rpc.linea.build/';
+    const MULTICALL3 = '0xcA11bde05977b3631167028862bE2a173976CA11'; 
+    const AIRDROP_CONTRACT = '0x87baa1694381ae3ecae2660d97fe60404080eb64';
+    const QUERY_SELECTOR = '0x7debb959'; // 查询函数选择器
+    const BATCH_SIZE = 10; // 每批查询数量
+
+    // 总计信息
+    let totalSummary = {
+      walletCount: 0,
+      totalAirdrop: 0,
+      hasAirdrop: 0
+    };
+
+    // Multicall3 接口
+    const ifaceMC3 = new ethers.utils.Interface([
+      'function aggregate3(tuple(address target,bool allowFailure,bytes callData)[] calls) payable returns (tuple(bool success, bytes returnData)[] returnData)'
+    ]);
+
+    queryBtn.addEventListener('click', async function () {
+      // 获取并清理地址
+      let addresses = addressInput.value
+        .split('\n')
+        .map(s => s.trim())
+        .filter(address => address && address.startsWith('0x'))
+        .map(a => a.toLowerCase());
+
+      if (addresses.length === 0) {
+        alert('请输入至少一个有效地址');
+        return;
+      }
+
+      // 重置累计
+      totalSummary = {
+        walletCount: addresses.length,
+        totalAirdrop: 0,
+        hasAirdrop: 0
+      };
+
+      // 清空结果
+      resultDiv.innerHTML = '';
+
+      // 创建结果表格
+      const summaryDiv = document.createElement('div');
+      summaryDiv.className = 'summary mb-3';
+      summaryDiv.id = 'summary';
+      summaryDiv.innerHTML = `正在查询 ${addresses.length} 个地址...`;
+      resultDiv.appendChild(summaryDiv);
+
+      const table = document.createElement('table');
+      table.className = 'table table-striped';
+      table.innerHTML = `
+        <thead>
+          <tr>
+            <th>编号</th>
+            <th>钱包地址</th>
+            <th>空投数量 (LINEA)</th>
+            <th>状态</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      `;
+      resultDiv.appendChild(table);
+
+      const tbody = table.querySelector('tbody');
+
+      // 创建表格行
+      addresses.forEach((address, index) => {
+        const row = tbody.insertRow();
+        row.insertCell(0).textContent = index + 1;
+        row.insertCell(1).textContent = address;
+        const amountCell = row.insertCell(2);
+        const statusCell = row.insertCell(3);
+        amountCell.className = 'loading';
+        amountCell.textContent = '查询中...';
+        statusCell.textContent = '-';
+        amountCell.id = `amount-${index}`;
+        statusCell.id = `status-${index}`;
+      });
+
+      // 分批查询
+      await processBatch(addresses, 0);
+    });
+
+    async function processBatch(addresses, startIndex) {
+      const endIndex = Math.min(startIndex + BATCH_SIZE, addresses.length);
+      const batch = addresses.slice(startIndex, endIndex);
+
+      // 显示进度
+      const summaryDiv = document.getElementById('summary');
+      summaryDiv.innerHTML = `正在查询 ${addresses.length} 个地址... (${endIndex}/${addresses.length})`;
+
+      // 执行批量查询
+      await batchQueryAirdrop(batch, startIndex);
+
+      // 如果还有更多地址，继续下一批
+      if (endIndex < addresses.length) {
+        await processBatch(addresses, endIndex);
+      } else {
+        // 全部完成，更新汇总并添加导出按钮
+        updateSummary();
+        addExportButton();
+      }
+    }
+
+    async function batchQueryAirdrop(batchAddresses, startIndex) {
+      try {
+        // 构造批量调用
+        const calls = batchAddresses.map(address => ({
+          target: AIRDROP_CONTRACT,
+          allowFailure: true,
+          callData: QUERY_SELECTOR + address.slice(2).padStart(64, '0')
+        }));
+
+        const data = ifaceMC3.encodeFunctionData('aggregate3', [calls]);
+
+        // 执行 RPC 调用
+        const response = await fetch(RPC_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            method: 'eth_call',
+            params: [{ to: MULTICALL3, data }, 'latest'],
+            id: 1,
+            jsonrpc: '2.0'
+          })
+        });
+
+        if (!response.ok) {
+          throw new Error('Network response was not ok');
+        }
+
+        const result = await response.json();
+        
+        if (result.error) {
+          throw new Error(result.error.message || 'RPC call failed');
+        }
+
+        // 解码返回结果
+        const decoded = ifaceMC3.decodeFunctionResult('aggregate3', result.result)[0];
+
+        // 处理每个结果
+        decoded.forEach((r, i) => {
+          const actualIndex = startIndex + i;
+          const amountCell = document.getElementById(`amount-${actualIndex}`);
+          const statusCell = document.getElementById(`status-${actualIndex}`);
+
+          if (!r.success || r.returnData === '0x' || r.returnData === '0x0000000000000000000000000000000000000000000000000000000000000000') {
+            amountCell.className = '';
+            amountCell.textContent = '0';
+            statusCell.textContent = '无空投';
+          } else {
+            try {
+              const amount = ethers.BigNumber.from(r.returnData);
+              const formattedAmount = ethers.utils.formatEther(amount);
+              const displayAmount = parseFloat(formattedAmount);
+              
+              if (displayAmount > 0) {
+                amountCell.className = 'text-success fw-bold';
+                amountCell.textContent = displayAmount.toLocaleString();
+                statusCell.className = 'text-success';
+                statusCell.textContent = '✓ 有空投';
+                
+                totalSummary.totalAirdrop += displayAmount;
+                totalSummary.hasAirdrop++;
+              } else {
+                amountCell.className = '';
+                amountCell.textContent = '0';
+                statusCell.textContent = '无空投';
+              }
+            } catch (e) {
+              console.error('Parse error:', e);
+              amountCell.className = '';
+              amountCell.textContent = '0';
+              statusCell.textContent = '无空投';
+            }
+          }
+        });
+
+        // 即时更新汇总
+        updateSummary();
+
+      } catch (error) {
+        console.error('查询错误:', error);
+        // 标记这批地址为错误
+        batchAddresses.forEach((_, i) => {
+          const actualIndex = startIndex + i;
+          const amountCell = document.getElementById(`amount-${actualIndex}`);
+          const statusCell = document.getElementById(`status-${actualIndex}`);
+          amountCell.className = 'error';
+          amountCell.textContent = '查询失败';
+          statusCell.className = 'error';
+          statusCell.textContent = '错误';
+        });
+      }
+    }
+
+    function updateSummary() {
+      const summaryDiv = document.getElementById('summary');
+      summaryDiv.innerHTML = `
+        <div class="row">
+          <div class="col-md-4">
+            查询钱包数：<span class="text-primary">${totalSummary.walletCount}</span> 个
+          </div>
+          <div class="col-md-4">
+            有空投钱包：<span class="text-success">${totalSummary.hasAirdrop}</span> 个
+          </div>
+          <div class="col-md-4">
+            空投总量：<span class="text-success fw-bold">${totalSummary.totalAirdrop.toLocaleString()}</span> LINEA
+          </div>
+        </div>
+      `;
+    }
+
+    function addExportButton() {
+      if (document.getElementById('export-btn')) return;
+      
+      const exportContainer = document.createElement('div');
+      exportContainer.className = 'text-center mt-4';
+      
+      const exportBtn = document.createElement('button');
+      exportBtn.className = 'btn btn-secondary';
+      exportBtn.id = 'export-btn';
+      exportBtn.innerHTML = '<i class="bi bi-download"></i> 导出查询结果';
+      exportBtn.addEventListener('click', exportToCSV);
+      
+      exportContainer.appendChild(exportBtn);
+      resultDiv.appendChild(exportContainer);
+    }
+
+    function exportToCSV() {
+      const addresses = addressInput.value
+        .split('\n')
+        .map(s => s.trim())
+        .filter(address => address && address.startsWith('0x'));
+      
+      let csvContent = "data:text/csv;charset=utf-8," + "编号,钱包地址,空投数量(LINEA),状态\n";
+      
+      addresses.forEach((address, index) => {
+        const amount = document.getElementById(`amount-${index}`).textContent;
+        const status = document.getElementById(`status-${index}`).textContent;
+        csvContent += `${index + 1},${address},${amount},${status}\n`;
+      });
+      
+      // 添加汇总行
+      csvContent += `\n总计,${totalSummary.walletCount}个钱包,${totalSummary.totalAirdrop.toLocaleString()} LINEA,${totalSummary.hasAirdrop}个有空投\n`;
+      
+      const encodedUri = encodeURI(csvContent);
+      const link = document.createElement('a');
+      link.setAttribute('href', encodedUri);
+      link.setAttribute('download', `linea_airdrop_${new Date().getTime()}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+
+    // 示例地址（可选）
+    addressInput.placeholder = `输入地址列表，每行一个地址，支持批量查询
+
+示例：
+0x1234567890abcdef1234567890abcdef12345678
+0xabcdef1234567890abcdef1234567890abcdef12
+0x9876543210fedcba9876543210fedcba98765432`;
+  </script>
+</body>
+</html>
