@@ -26,7 +26,7 @@
     <h1>Linea 空投批量查询</h1>
     <div class="info">
       <p>批量查询 $LINEA 代币空投数量，支持同时查询多个钱包地址</p>
-      <p>自动分批查询，每批10个地址，速度更快！</p>
+      <p>采用纯RPC合约查询，速度超快，安全可靠！</p>
       <p class="text-green">官方空投合约：0x87baa1694381ae3ecae2660d97fe60404080eb64</p>
       <p class="author-info">
         by：老叶1999.eth &nbsp;&nbsp;作者推特：<a href="https://x.com/1999_eth" target="_blank">https://x.com/1999_eth</a>
@@ -213,7 +213,7 @@
               
               if (displayAmount > 0) {
                 amountCell.className = 'text-success fw-bold';
-                amountCell.textContent = displayAmount.toLocaleString();
+                amountCell.textContent = displayAmount.toFixed(2);
                 statusCell.className = 'text-success';
                 statusCell.textContent = '✓ 有空投';
                 
@@ -262,7 +262,7 @@
             有空投钱包：<span class="text-success">${totalSummary.hasAirdrop}</span> 个
           </div>
           <div class="col-md-4">
-            空投总量：<span class="text-success fw-bold">${totalSummary.totalAirdrop.toLocaleString()}</span> LINEA
+            空投总量：<span class="text-success fw-bold">${totalSummary.totalAirdrop.toFixed(2)}</span> LINEA
           </div>
         </div>
       `;
@@ -284,22 +284,30 @@
       resultDiv.appendChild(exportContainer);
     }
 
+    // CSV 转义：处理逗号、引号、换行和首尾空白
+    function escapeCSV(value) {
+      const str = String(value ?? '');
+      const needsQuotes = /[",\r\n]/.test(str) || /^\s|\s$/.test(str);
+      const escaped = str.replace(/"/g, '""');
+      return needsQuotes ? `"${escaped}"` : escaped;
+    }
+
     function exportToCSV() {
       const addresses = addressInput.value
         .split('\n')
         .map(s => s.trim())
         .filter(address => address && address.startsWith('0x'));
       
-      let csvContent = "data:text/csv;charset=utf-8," + "编号,钱包地址,空投数量(LINEA),状态\n";
+      let csvContent = "data:text/csv;charset=utf-8,\ufeff" + "编号,钱包地址,空投数量(LINEA),状态\r\n";
       
       addresses.forEach((address, index) => {
         const amount = document.getElementById(`amount-${index}`).textContent;
         const status = document.getElementById(`status-${index}`).textContent;
-        csvContent += `${index + 1},${address},${amount},${status}\n`;
+        csvContent += `${escapeCSV(index + 1)},${escapeCSV(address)},${escapeCSV(amount)},${escapeCSV(status)}\r\n`;
       });
       
       // 添加汇总行
-      csvContent += `\n总计,${totalSummary.walletCount}个钱包,${totalSummary.totalAirdrop.toLocaleString()} LINEA,${totalSummary.hasAirdrop}个有空投\n`;
+      csvContent += `\r\n${escapeCSV('总计')},${escapeCSV(`${totalSummary.walletCount}个钱包`)},${escapeCSV(`${totalSummary.totalAirdrop.toFixed(2)} LINEA`)},${escapeCSV(`${totalSummary.hasAirdrop}个有空投`)}\r\n`;
       
       const encodedUri = encodeURI(csvContent);
       const link = document.createElement('a');
@@ -312,7 +320,6 @@
 
     // 示例地址（可选）
     addressInput.placeholder = `输入地址列表，每行一个地址，支持批量查询
-
 示例：
 0x1234567890abcdef1234567890abcdef12345678
 0xabcdef1234567890abcdef1234567890abcdef12
